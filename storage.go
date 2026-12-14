@@ -210,6 +210,10 @@ func dispatch(operation string, data json.RawMessage) (any, *refusal) {
 			Index index  `json:"index"`
 		}](&r, data)
 		result = r.indexName(input.Table, input.Index)
+	case "storage.render-statements":
+		result = r.renderStatements(data)
+	case "storage.normalize-default":
+		result = r.normalizeDefaults(data)
 	default:
 		r.refuse("mapping", "operation-unsupported")
 	}

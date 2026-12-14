@@ -53,8 +53,9 @@ The echoed envelope has `result: {"value":{"equal":[true,false]}}`. Unsupported 
 
 | Dialect | Operations |
 | --- | --- |
-| `postgres` | `storage.compare-types`, `storage.matrix`, `storage.type`, `storage.assignment-cast`, `storage.ddl`, `storage.table`, `storage.join`, `storage.default`, `storage.sequence`, `storage.index-name` |
-| `mysql`, `mariadb`, `sqlite` | `storage.compare-types` |
+| `postgres` | `storage.compare-types`, `storage.matrix`, `storage.type`, `storage.assignment-cast`, `storage.ddl`, `storage.table`, `storage.join`, `storage.default`, `storage.sequence`, `storage.index-name`, `storage.render-statements`, `storage.normalize-default`, `storage.divergences` |
+| `mysql`, `mariadb` | `storage.compare-types`, `storage.introspect-dialect`, `storage.divergences` |
+| `sqlite` | `storage.compare-types` |
 
 - **MySQL and MariaDB** preserve the v0.4.0 catalog policy. Base families must agree. When both sides supply parameters, their positions and unsigned numeric values must agree. An omitted display width or an `unsigned` presentation suffix alone produces agreement.
 - **SQLite** compares type affinity for ordinary table columns. It applies the ordered INTEGER, TEXT, BLOB, REAL and NUMERIC rules. An empty declared type has BLOB affinity, and `FLOATING POINT` has INTEGER affinity. The comparison covers affinity only. STRICT tables and their special `ANY` rules require separate evidence and have no advertised operation here. [SQLite type affinity](https://sqlite.org/datatype3.html#determination_of_column_affinity)

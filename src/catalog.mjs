@@ -78,3 +78,58 @@ export function compareCatalog(dialect, types, legacy = false) {
   });
   return {equal};
 }
+
+function parseUint32(part) {
+  if (typeof part !== 'string' || !/^[0-9]+$/.test(part)) return null;
+  const n = BigInt(part);
+  return n <= 0xffffffffn ? Number(n) : null;
+}
+
+function versionInLine(version, dialect) {
+  const parts = version.split('.');
+  if (parts.length < 2) return false;
+  const major = parseUint32(parts[0]);
+  const minor = parseUint32(parts[1]);
+  if (major === null || minor === null) return false;
+  if (dialect === 'mysql') return major === 8 && minor === 0;
+  if (dialect === 'mariadb') return (major === 10 && minor >= 3) || major === 11;
+  return false;
+}
+
+export function introspectDialect(dialect, input, direct = false) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Refusal('input-invalid');
+  const expectedKeys = direct ? 5 : 4;
+  if (Object.keys(input).length !== expectedKeys) throw new Refusal('input-invalid');
+  if (direct) {
+    if (typeof input.dialect !== 'string') throw new Refusal('input-invalid');
+    dialect = input.dialect;
+  }
+  if (dialect !== 'mysql' && dialect !== 'mariadb') throw new Refusal('operation-unsupported');
+  const {engine, version, sqlMode, tableEngines} = input;
+  if (typeof engine !== 'string' || typeof version !== 'string' ||
+      !Array.isArray(sqlMode) || sqlMode.length > 256 || sqlMode.some(s => typeof s !== 'string') ||
+      !Array.isArray(tableEngines) || tableEngines.length > 512 * 256 || tableEngines.some(s => typeof s !== 'string')) {
+    throw new Refusal('input-invalid');
+  }
+  const {requiredSqlMode, requiredTableEngine} = dialects.mysqlIntrospection;
+  return {
+    engineMismatch: engine !== dialect,
+    sqlModeMismatch: requiredSqlMode.some(token => !sqlMode.includes(token)),
+    versionMismatch: !versionInLine(version, dialect),
+    tableEngineMismatches: tableEngines.map(e => e !== requiredTableEngine),
+  };
+}
+
+export function postgresDivergences(input) {
+  if (input === undefined || input === null) return {divergences: dialects.postgresDivergences};
+  if (typeof input !== 'object' || Array.isArray(input)) throw new Refusal('input-invalid');
+  const keys = Object.keys(input);
+  if (keys.length === 0) return {divergences: dialects.postgresDivergences};
+  if (keys.length !== 2 || typeof input.source !== 'string' || typeof input.target !== 'string') {
+    throw new Refusal('input-invalid');
+  }
+  if (input.source !== 'postgres' || (input.target !== 'mysql' && input.target !== 'mariadb')) {
+    throw new Refusal('divergence-pair-unsupported');
+  }
+  return {divergences: dialects.postgresDivergences};
+}

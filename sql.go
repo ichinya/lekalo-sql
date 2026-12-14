@@ -14,8 +14,10 @@ var dialectDocument []byte
 
 // Both launchers use one operation matrix and one list of PostgreSQL aliases.
 var dialects struct {
-	Operations    map[string][]string `json:"operations"`
-	PostgresTypes map[string][]string `json:"postgresTypes"`
+	Operations          map[string][]string      `json:"operations"`
+	PostgresTypes       map[string][]string      `json:"postgresTypes"`
+	MysqlIntrospection  mysqlIntrospectionConfig `json:"mysqlIntrospection"`
+	PostgresDivergences []namedDivergence        `json:"postgresDivergences"`
 }
 var postgresNames = make(map[string]string)
 
@@ -31,6 +33,18 @@ func init() {
 	}
 }
 
+func allOperations() []string {
+	ops := make([]string, 0, 16)
+	for _, dialect := range []string{"postgres", "mysql", "mariadb", "sqlite"} {
+		for _, op := range dialects.Operations[dialect] {
+			if !slices.Contains(ops, op) {
+				ops = append(ops, op)
+			}
+		}
+	}
+	return ops
+}
+
 func describe(id string) map[string]any {
 	capabilities := []string{"storage.postgres", "storage.mysql", "storage.mariadb", "storage.sqlite"}
 	for dialect, operations := range dialects.Operations {
@@ -39,7 +53,7 @@ func describe(id string) map[string]any {
 		}
 	}
 	sort.Strings(capabilities)
-	ops := append([]string{"check", "describe", "sql.dispatch"}, dialects.Operations["postgres"]...)
+	ops := append([]string{"check", "describe", "sql.dispatch"}, allOperations()...)
 	return map[string]any{"id": id, "version": "0.2.0", "operations": ops, "capabilities": capabilities, "rules_api": []string{rulesAPI}}
 }
 
@@ -61,7 +75,8 @@ func sqlDispatch(raw json.RawMessage) (any, *refusal) {
 	if !slices.Contains(dialects.Operations[dialect], operation) {
 		return nil, &refusal{"mapping", "operation-unsupported"}
 	}
-	if operation == "storage.compare-types" {
+	switch operation {
+	case "storage.compare-types":
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(input, &fields) != nil || len(fields) != 1 {
 			return nil, invalid
@@ -71,6 +86,10 @@ func sqlDispatch(raw json.RawMessage) (any, *refusal) {
 			return nil, &refusal{"mapping", err.Error()}
 		}
 		return values, nil
+	case "storage.introspect-dialect":
+		return introspectDialect(dialect, input, false)
+	case "storage.divergences":
+		return postgresDivergences(input)
 	}
 	return dispatch(operation, input)
 }

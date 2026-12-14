@@ -1,9 +1,33 @@
 {
   "operations": {
-    "postgres": ["storage.matrix", "storage.type", "storage.assignment-cast", "storage.ddl", "storage.table", "storage.join", "storage.default", "storage.sequence", "storage.index-name", "storage.compare-types"],
-    "mysql": ["storage.compare-types"],
-    "mariadb": ["storage.compare-types"],
-    "sqlite": ["storage.compare-types"]
+    "postgres": [
+      "storage.matrix",
+      "storage.type",
+      "storage.assignment-cast",
+      "storage.ddl",
+      "storage.table",
+      "storage.join",
+      "storage.default",
+      "storage.sequence",
+      "storage.index-name",
+      "storage.compare-types",
+      "storage.render-statements",
+      "storage.normalize-default",
+      "storage.divergences"
+    ],
+    "mysql": [
+      "storage.compare-types",
+      "storage.introspect-dialect",
+      "storage.divergences"
+    ],
+    "mariadb": [
+      "storage.compare-types",
+      "storage.introspect-dialect",
+      "storage.divergences"
+    ],
+    "sqlite": [
+      "storage.compare-types"
+    ]
   },
   "postgresTypes": {
     "bigint": ["int8"],
@@ -28,5 +52,82 @@
     "timestamp with time zone": ["timestamptz"],
     "timestamp without time zone": ["timestamp"],
     "uuid": []
-  }
+  },
+  "mysqlIntrospection": {
+    "requiredSqlMode": [
+      "ERROR_FOR_DIVISION_BY_ZERO",
+      "NO_ENGINE_SUBSTITUTION",
+      "NO_ZERO_DATE",
+      "NO_ZERO_IN_DATE",
+      "STRICT_TRANS_TABLES"
+    ],
+    "requiredTableEngine": "innodb"
+  },
+  "postgresDivergences": [
+    {
+      "name": "partialIndex",
+      "support": "unsupported",
+      "note": "generated column plus index substitute"
+    },
+    {
+      "name": "jsonbOperators",
+      "support": "partial",
+      "note": "JSON_EXTRACT family; mariadb longtext plus JSON_VALID alias"
+    },
+    {
+      "name": "timestamptz",
+      "support": "unsupported",
+      "note": "datetime(6) canonical; timestamp opt-in with session-tz conversion"
+    },
+    {
+      "name": "sequences",
+      "support": "partial",
+      "note": "mariadb 10.3+ sequences; mysql auto_increment only"
+    },
+    {
+      "name": "deferrableConstraints",
+      "support": "unsupported",
+      "note": "immediate checks only; FOREIGN_KEY_CHECKS is a session escape"
+    },
+    {
+      "name": "transactionalDdl",
+      "support": "unsupported",
+      "note": "DDL is implicit-commit"
+    },
+    {
+      "name": "returning",
+      "support": "partial",
+      "note": "mariadb 10.5+ partial; mysql unsupported"
+    },
+    {
+      "name": "citext",
+      "support": "partial",
+      "note": "case-insensitive collation (_ci) substitute"
+    },
+    {
+      "name": "arrays",
+      "support": "unsupported",
+      "note": "no array domain type; json encoding substitute"
+    },
+    {
+      "name": "exclusionConstraints",
+      "support": "unsupported",
+      "note": "no exclusion constraint surface"
+    },
+    {
+      "name": "advisoryLocks",
+      "support": "partial",
+      "note": "GET_LOCK named-lock substitute"
+    },
+    {
+      "name": "enumDomainType",
+      "support": "unsupported",
+      "note": "no enum domain type in the closed vocabulary"
+    },
+    {
+      "name": "fullTextSearch",
+      "support": "partial",
+      "note": "fulltext index; parser and stopword semantics are engine-specific"
+    }
+  ]
 }
