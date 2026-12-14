@@ -81,3 +81,103 @@ func TestAssignmentCasts(t *testing.T) {
 		t.Fatalf("invalid input: %v", failure)
 	}
 }
+
+func TestRenderStatementsAndNormalizeDefault(t *testing.T) {
+	input := json.RawMessage(`{"statements":[
+		{"op":"create-extension","name":"pgcrypto"},
+		{"op":"sequence-owner","name":"seq_task_num","table":"task","column":"num"},
+		{"op":"rename-relation","family":"TABLE","from":"old_t","to":"new_t"},
+		{"op":"rename-member","table":"task","family":"COLUMN","from":"title","to":"summary"},
+		{"op":"create-index","table":"task","unique":true,"columns":["tenant_id","slug"],"where":[{"column":"deleted_at","op":"is-null"}]},
+		{"op":"add-foreign-key","table":"session","column":"task_id","targetTable":"task","targetColumn":"id","onDelete":"RESTRICT"},
+		{"op":"add-primary-key","table":"session","name":"pk_session","columns":["id"]},
+		{"op":"add-check","table":"task","name":"chk_a","predicates":[{"column":"status","op":"ne","value":{"kind":"text","value":"a'b"}}]},
+		{"op":"add-enum-check","table":"task","column":"color","members":["red","o'clock"]},
+		{"op":"create-policy","table":"session","name":"pol_session_tenant","column":"tenant_id","sessionVariable":"lekalo.tenant_id","castType":"uuid"},
+		{"op":"drop-policy","table":"session","name":"pol_session_tenant"},
+		{"op":"row-security","table":"task","forward":"FORCE","reverse":"NO FORCE"},
+		{"op":"add-column","table":"task","column":"minutes","storageType":"bigint","default":{"kind":"literal","value":{"kind":"integer","value":"0"}},"nullable":false},
+		{"op":"drop-column","table":"task","column":"old_col"},
+		{"op":"backfill-column","table":"task","column":"active","storageType":"boolean"},
+		{"op":"alter-column-type","table":"task","column":"title","storageType":"varchar(256)"},
+		{"op":"alter-column-default","table":"task","column":"minutes","default":null},
+		{"op":"alter-column-nullable","table":"task","column":"note","nullable":true}
+	]}`)
+	rawVal, failure := dispatch("storage.render-statements", input)
+	if failure != nil {
+		t.Fatalf("unexpected refusal: %+v", failure)
+	}
+	encoded, err := json.Marshal(rawVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Statements []struct {
+			Forward string  `json:"forward"`
+			Inverse *string `json:"inverse"`
+		} `json:"statements"`
+	}
+	if err := json.Unmarshal(encoded, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Statements) != 18 {
+		t.Fatalf("got %d statements, want 18", len(parsed.Statements))
+	}
+	if parsed.Statements[0].Forward != `CREATE EXTENSION IF NOT EXISTS "pgcrypto";` || parsed.Statements[0].Inverse != nil {
+		t.Fatalf("unexpected extension statement: %+v", parsed.Statements[0])
+	}
+	if parsed.Statements[9].Forward != `CREATE POLICY "pol_session_tenant" ON "session" USING ("tenant_id" = current_setting('lekalo.tenant_id')::uuid);` ||
+		parsed.Statements[9].Inverse == nil || *parsed.Statements[9].Inverse != `DROP POLICY "pol_session_tenant" ON "session";` {
+		t.Fatalf("unexpected policy statement: %+v", parsed.Statements[9])
+	}
+
+	_, renderErr := dispatch("storage.render-statements", json.RawMessage(`{"statements":[{"op":"backfill-column","table":"task","column":"id","storageType":"uuid"}]}`))
+	if renderErr == nil || renderErr.Kind != "render" || renderErr.Detail != "backfill-literal" {
+		t.Fatalf("expected render/backfill-literal refusal, got %+v", renderErr)
+	}
+
+	normVal, normErr := dispatch("storage.normalize-default", json.RawMessage(`{"expressions":[" nextval('seq_task_id'::regclass) ","now()"]}`))
+	if normErr != nil {
+		t.Fatalf("unexpected normalize refusal: %+v", normErr)
+	}
+	normBytes, err := json.Marshal(normVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(normBytes) != `{"expressions":["nextval('seq_task_id')","now()"]}` {
+		t.Fatalf("unexpected normalized output: %s", normBytes)
+	}
+}
+
+func TestIntrospectDialectAndDivergences(t *testing.T) {
+	okReq := json.RawMessage(`{"dialect":"mysql","operation":"storage.introspect-dialect","input":{"engine":"mysql","version":"8.0.36","sqlMode":["ERROR_FOR_DIVISION_BY_ZERO","NO_ENGINE_SUBSTITUTION","NO_ZERO_DATE","NO_ZERO_IN_DATE","STRICT_TRANS_TABLES"],"tableEngines":["innodb","myisam"]}}`)
+	val, failure := sqlDispatch(okReq)
+	if failure != nil {
+		t.Fatalf("unexpected refusal: %+v", failure)
+	}
+	res, ok := val.(introspectDialectResult)
+	if !ok {
+		t.Fatalf("unexpected result type: %T", val)
+	}
+	if res.EngineMismatch || res.SqlModeMismatch || res.VersionMismatch || len(res.TableEngineMismatches) != 2 || res.TableEngineMismatches[0] || !res.TableEngineMismatches[1] {
+		t.Fatalf("unexpected introspect result: %+v", res)
+	}
+
+	divVal, divErr := sqlDispatch(json.RawMessage(`{"dialect":"postgres","operation":"storage.divergences","input":{}}`))
+	if divErr != nil {
+		t.Fatalf("unexpected divergences refusal: %+v", divErr)
+	}
+	divMap, ok := divVal.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected divergences type: %T", divVal)
+	}
+	list, ok := divMap["divergences"].([]namedDivergence)
+	if !ok || len(list) != 13 {
+		t.Fatalf("expected 13 divergences, got %+v", divMap)
+	}
+
+	desc := describe("lekalo-sql")
+	if len(desc) != 5 {
+		t.Fatalf("describe must have strictly 5 keys, got %d", len(desc))
+	}
+}

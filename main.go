@@ -86,6 +86,12 @@ func handle(id, operation string, input json.RawMessage) (any, error) {
 		return sqlResult(value, refused), nil
 	case "storage.compare-types":
 		return legacyCompare(input)
+	case "storage.introspect-dialect":
+		value, refused := introspectDialect("", input, true)
+		return sqlResult(value, refused), nil
+	case "storage.divergences":
+		value, refused := postgresDivergences(input)
+		return sqlResult(value, refused), nil
 	case "check":
 		var check struct {
 			Rules []json.RawMessage `json:"rules"`
@@ -95,7 +101,7 @@ func handle(id, operation string, input json.RawMessage) (any, error) {
 		}
 		return map[string]any{"state": "complete", "facts": map[string]any{}}, nil
 	default:
-		if id == "lekalo-mysql" && !slices.Contains(dialects.Operations["postgres"], operation) {
+		if id == "lekalo-mysql" && !slices.Contains(allOperations(), operation) {
 			return nil, errors.New("operation-unsupported")
 		}
 		value, refusal := dispatch(operation, input)

@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 import {dispatch, Refusal} from './provider.mjs';
-import {compareCatalog} from './catalog.mjs';
+import {compareCatalog, introspectDialect, postgresDivergences} from './catalog.mjs';
 import dialects from './dialects.json' with {type:'json'};
+
+function allOperations() {
+  const ops = [];
+  for (const dialect of ['postgres', 'mysql', 'mariadb', 'sqlite']) {
+    for (const op of dialects.operations[dialect] ?? []) {
+      if (!ops.includes(op)) ops.push(op);
+    }
+  }
+  return ops;
+}
 
 function describe(id) {
   const capabilities = ['storage.postgres','storage.mysql','storage.mariadb','storage.sqlite'];
@@ -9,7 +19,7 @@ function describe(id) {
     for (const op of operations) capabilities.push('sql/v1/' + dialect + '/' + op);
   }
   return {id, version:'0.2.0', rules_api:['lekalo/contract-rules/v1'],
-    capabilities:capabilities.sort(), operations:['check','describe','sql.dispatch', ...dialects.operations.postgres]};
+    capabilities:capabilities.sort(), operations:['check','describe','sql.dispatch', ...allOperations()]};
 }
 
 function sqlDispatch(request) {
@@ -22,6 +32,12 @@ function sqlDispatch(request) {
   if (operation === 'storage.compare-types') {
     if (Object.keys(input).length !== 1) throw new Refusal('input-invalid');
     return compareCatalog(dialect,input.types);
+  }
+  if (operation === 'storage.introspect-dialect') {
+    return introspectDialect(dialect, input, false);
+  }
+  if (operation === 'storage.divergences') {
+    return postgresDivergences(input);
   }
   try {
     return dispatch(operation,input);
@@ -41,11 +57,14 @@ function handle(id, operation, input) {
     if (!['mysql','mariadb'].includes(input?.engine)) throw Error('input-invalid');
     return compareCatalog(input.engine, input.types, true);
   }
-  if (id === 'lekalo-mysql' && operation !== 'sql.dispatch' && !dialects.operations.postgres.includes(operation)) {
+  if (id === 'lekalo-mysql' && operation !== 'sql.dispatch' && !allOperations().includes(operation)) {
     throw Error('operation-unsupported');
   }
   try {
-    return {value:operation === 'sql.dispatch' ? sqlDispatch(input) : dispatch(operation,input)};
+    if (operation === 'sql.dispatch') return {value:sqlDispatch(input)};
+    if (operation === 'storage.introspect-dialect') return {value:introspectDialect('', input, true)};
+    if (operation === 'storage.divergences') return {value:postgresDivergences(input)};
+    return {value:dispatch(operation,input)};
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     return {error:{kind:error.kind, detail:error.message}};

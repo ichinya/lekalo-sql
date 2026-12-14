@@ -12,7 +12,35 @@ const manifest = read('../lekalo.package.json');
 const packageEntry = fileURLToPath(new URL('../' + manifest.command[1], import.meta.url));
 const binary = process.env.LEKALO_SQL_GO_BIN ?? process.env.LEKALO_POSTGRES_GO_BIN;
 const compare = 'storage.compare-types';
-const postgres = ['storage.matrix','storage.type','storage.assignment-cast','storage.ddl','storage.table','storage.join','storage.default','storage.sequence','storage.index-name'];
+const introspect = 'storage.introspect-dialect';
+const divergences = 'storage.divergences';
+const postgresOnly = [
+  'storage.matrix','storage.type','storage.assignment-cast','storage.ddl','storage.table',
+  'storage.join','storage.default','storage.sequence','storage.index-name',
+  'storage.render-statements','storage.normalize-default',
+];
+const requiredSqlMode = [
+  'ERROR_FOR_DIVISION_BY_ZERO',
+  'NO_ENGINE_SUBSTITUTION',
+  'NO_ZERO_DATE',
+  'NO_ZERO_IN_DATE',
+  'STRICT_TRANS_TABLES',
+];
+const expectedDivergences = [
+  {name: 'partialIndex', support: 'unsupported', note: 'generated column plus index substitute'},
+  {name: 'jsonbOperators', support: 'partial', note: 'JSON_EXTRACT family; mariadb longtext plus JSON_VALID alias'},
+  {name: 'timestamptz', support: 'unsupported', note: 'datetime(6) canonical; timestamp opt-in with session-tz conversion'},
+  {name: 'sequences', support: 'partial', note: 'mariadb 10.3+ sequences; mysql auto_increment only'},
+  {name: 'deferrableConstraints', support: 'unsupported', note: 'immediate checks only; FOREIGN_KEY_CHECKS is a session escape'},
+  {name: 'transactionalDdl', support: 'unsupported', note: 'DDL is implicit-commit'},
+  {name: 'returning', support: 'partial', note: 'mariadb 10.5+ partial; mysql unsupported'},
+  {name: 'citext', support: 'partial', note: 'case-insensitive collation (_ci) substitute'},
+  {name: 'arrays', support: 'unsupported', note: 'no array domain type; json encoding substitute'},
+  {name: 'exclusionConstraints', support: 'unsupported', note: 'no exclusion constraint surface'},
+  {name: 'advisoryLocks', support: 'partial', note: 'GET_LOCK named-lock substitute'},
+  {name: 'enumDomainType', support: 'unsupported', note: 'no enum domain type in the closed vocabulary'},
+  {name: 'fullTextSearch', support: 'partial', note: 'fulltext index; parser and stopword semantics are engine-specific'},
+];
 const error = detail => ({error:{kind:'mapping',detail}});
 
 function request(command, operation, input, success = true) {
@@ -36,10 +64,15 @@ for (const [label, command] of [['git package',[process.execPath,packageEntry]],
   test(label + ' advertises supported operations and qualifies all four catalogs', {skip:!command}, () => {
     const call = (dialect,operation,input) => request(command,'sql.dispatch',{dialect,operation,input});
     const description = request(command,'describe',{});
+    assert.deepEqual(Object.keys(description).sort(), ['capabilities','id','operations','rules_api','version']);
     assert.equal(description.version,manifest.version);
     assert.equal(description.id, label === 'Go executable' && basename(binary).startsWith('lekalo-postgres') ? 'lekalo-postgres' : manifest.id);
     assert.ok(description.operations.includes('sql.dispatch'));
     assert.ok(description.operations.includes(compare));
+    assert.ok(description.operations.includes('storage.render-statements'));
+    assert.ok(description.operations.includes('storage.normalize-default'));
+    assert.ok(description.operations.includes(introspect));
+    assert.ok(description.operations.includes(divergences));
     const pairs = [];
     for (const dialect of ['mysql','mariadb','sqlite','postgres']) {
       const rows = fixture[dialect === 'mariadb' ? 'mysql' : dialect];
@@ -50,15 +83,84 @@ for (const [label, command] of [['git package',[process.execPath,packageEntry]],
       assert.deepEqual(call(dialect, compare, {types:[]}), {value:{equal:[]}});
       if (dialect === 'mysql' || dialect === 'mariadb') {
         assert.deepEqual(request(command, compare, {engine:dialect,...input}), value);
+        pairs.push('sql/v1/' + dialect + '/' + introspect);
+        pairs.push('sql/v1/' + dialect + '/' + divergences);
+        assert.deepEqual(call(dialect, divergences, {}), {value:{divergences:expectedDivergences}});
+      } else {
+        assert.deepEqual(call(dialect, introspect, {engine:dialect, version:'1.0.0', sqlMode:[], tableEngines:[]}), error('operation-unsupported'));
       }
-      if (dialect !== 'postgres') {
-        for (const op of postgres) assert.deepEqual(call(dialect,op,{}), error('operation-unsupported'));
+      if (dialect === 'postgres') {
+        pairs.push('sql/v1/postgres/' + divergences);
+        assert.deepEqual(call(dialect, divergences, {}), {value:{divergences:expectedDivergences}});
+      } else {
+        for (const op of postgresOnly) assert.deepEqual(call(dialect,op,{}), error('operation-unsupported'));
+      }
+      if (dialect === 'sqlite') {
+        assert.deepEqual(call(dialect, divergences, {}), error('operation-unsupported'));
       }
     }
-    for (const op of postgres) pairs.push('sql/v1/postgres/' + op);
+    for (const op of postgresOnly) pairs.push('sql/v1/postgres/' + op);
     assert.deepEqual(description.capabilities.filter(c => c.startsWith('sql/')).sort(), pairs.sort());
     assert.deepEqual(call('unknown',compare,{types:[]}),error('operation-unsupported'));
     assert.deepEqual(call('postgres','unavailable',{}),error('operation-unsupported'));
+
+    // Dialect introspection checks matching storage_introspection/check.rs 100%.
+    assert.deepEqual(
+      call('mysql', introspect, {engine:'mysql', version:'8.0.36', sqlMode:requiredSqlMode, tableEngines:['innodb','innodb']}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:false, tableEngineMismatches:[false,false]}},
+    );
+    assert.deepEqual(
+      call('mysql', introspect, {engine:'mysql', version:'8.0.0', sqlMode:['ANSI_QUOTES',...requiredSqlMode,'ONLY_FULL_GROUP_BY'], tableEngines:[]}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:false, tableEngineMismatches:[]}},
+    );
+    assert.deepEqual(
+      call('mysql', introspect, {engine:'mariadb', version:'8.4.0', sqlMode:requiredSqlMode.slice(0,4), tableEngines:['innodb','myisam','InnoDB']}),
+      {value:{engineMismatch:true, sqlModeMismatch:true, versionMismatch:true, tableEngineMismatches:[false,true,true]}},
+    );
+    assert.deepEqual(
+      call('mysql', introspect, {engine:'mysql', version:'8.x.1', sqlMode:requiredSqlMode, tableEngines:[]}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:true, tableEngineMismatches:[]}},
+    );
+    assert.deepEqual(
+      call('mysql', introspect, {engine:'mysql', version:'8', sqlMode:requiredSqlMode, tableEngines:[]}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:true, tableEngineMismatches:[]}},
+    );
+    assert.deepEqual(
+      call('mariadb', introspect, {engine:'mariadb', version:'10.3.0', sqlMode:requiredSqlMode, tableEngines:['innodb']}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:false, tableEngineMismatches:[false]}},
+    );
+    assert.deepEqual(
+      call('mariadb', introspect, {engine:'mariadb', version:'10.11.6', sqlMode:requiredSqlMode, tableEngines:['innodb']}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:false, tableEngineMismatches:[false]}},
+    );
+    assert.deepEqual(
+      call('mariadb', introspect, {engine:'mariadb', version:'11.4.2', sqlMode:requiredSqlMode, tableEngines:['innodb']}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:false, tableEngineMismatches:[false]}},
+    );
+    assert.deepEqual(
+      call('mariadb', introspect, {engine:'mariadb', version:'10.2.44', sqlMode:requiredSqlMode, tableEngines:['innodb']}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:true, tableEngineMismatches:[false]}},
+    );
+    assert.deepEqual(
+      call('mariadb', introspect, {engine:'mariadb', version:'12.0.0', sqlMode:requiredSqlMode, tableEngines:['innodb']}),
+      {value:{engineMismatch:false, sqlModeMismatch:false, versionMismatch:true, tableEngineMismatches:[false]}},
+    );
+    assert.deepEqual(
+      call('mysql', introspect, {engine:'mysql', version:'8.0.36', sqlMode:[null], tableEngines:[]}),
+      error('input-invalid'),
+    );
+    assert.deepEqual(
+      call('mysql', introspect, {engine:'mysql', version:'8.0.36', sqlMode:[], tableEngines:[], extra:true}),
+      error('input-invalid'),
+    );
+    assert.deepEqual(
+      call('postgres', divergences, {source:'postgres', target:'mysql'}),
+      {value:{divergences:expectedDivergences}},
+    );
+    assert.deepEqual(
+      call('postgres', divergences, {source:'mysql', target:'postgres'}),
+      error('divergence-pair-unsupported'),
+    );
 
     const pair = t => ({types:[{declared:t,observed:t}]});
     assert.deepEqual(call('postgres',compare,pair('🌲'.repeat(256))), {value:{equal:[true]}});

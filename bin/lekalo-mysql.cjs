@@ -411,10 +411,34 @@ const matrix = {
 ;
 const dialects = {
   "operations": {
-    "postgres": ["storage.matrix", "storage.type", "storage.assignment-cast", "storage.ddl", "storage.table", "storage.join", "storage.default", "storage.sequence", "storage.index-name", "storage.compare-types"],
-    "mysql": ["storage.compare-types"],
-    "mariadb": ["storage.compare-types"],
-    "sqlite": ["storage.compare-types"]
+    "postgres": [
+      "storage.matrix",
+      "storage.type",
+      "storage.assignment-cast",
+      "storage.ddl",
+      "storage.table",
+      "storage.join",
+      "storage.default",
+      "storage.sequence",
+      "storage.index-name",
+      "storage.compare-types",
+      "storage.render-statements",
+      "storage.normalize-default",
+      "storage.divergences"
+    ],
+    "mysql": [
+      "storage.compare-types",
+      "storage.introspect-dialect",
+      "storage.divergences"
+    ],
+    "mariadb": [
+      "storage.compare-types",
+      "storage.introspect-dialect",
+      "storage.divergences"
+    ],
+    "sqlite": [
+      "storage.compare-types"
+    ]
   },
   "postgresTypes": {
     "bigint": ["int8"],
@@ -439,7 +463,84 @@ const dialects = {
     "timestamp with time zone": ["timestamptz"],
     "timestamp without time zone": ["timestamp"],
     "uuid": []
-  }
+  },
+  "mysqlIntrospection": {
+    "requiredSqlMode": [
+      "ERROR_FOR_DIVISION_BY_ZERO",
+      "NO_ENGINE_SUBSTITUTION",
+      "NO_ZERO_DATE",
+      "NO_ZERO_IN_DATE",
+      "STRICT_TRANS_TABLES"
+    ],
+    "requiredTableEngine": "innodb"
+  },
+  "postgresDivergences": [
+    {
+      "name": "partialIndex",
+      "support": "unsupported",
+      "note": "generated column plus index substitute"
+    },
+    {
+      "name": "jsonbOperators",
+      "support": "partial",
+      "note": "JSON_EXTRACT family; mariadb longtext plus JSON_VALID alias"
+    },
+    {
+      "name": "timestamptz",
+      "support": "unsupported",
+      "note": "datetime(6) canonical; timestamp opt-in with session-tz conversion"
+    },
+    {
+      "name": "sequences",
+      "support": "partial",
+      "note": "mariadb 10.3+ sequences; mysql auto_increment only"
+    },
+    {
+      "name": "deferrableConstraints",
+      "support": "unsupported",
+      "note": "immediate checks only; FOREIGN_KEY_CHECKS is a session escape"
+    },
+    {
+      "name": "transactionalDdl",
+      "support": "unsupported",
+      "note": "DDL is implicit-commit"
+    },
+    {
+      "name": "returning",
+      "support": "partial",
+      "note": "mariadb 10.5+ partial; mysql unsupported"
+    },
+    {
+      "name": "citext",
+      "support": "partial",
+      "note": "case-insensitive collation (_ci) substitute"
+    },
+    {
+      "name": "arrays",
+      "support": "unsupported",
+      "note": "no array domain type; json encoding substitute"
+    },
+    {
+      "name": "exclusionConstraints",
+      "support": "unsupported",
+      "note": "no exclusion constraint surface"
+    },
+    {
+      "name": "advisoryLocks",
+      "support": "partial",
+      "note": "GET_LOCK named-lock substitute"
+    },
+    {
+      "name": "enumDomainType",
+      "support": "unsupported",
+      "note": "no enum domain type in the closed vocabulary"
+    },
+    {
+      "name": "fullTextSearch",
+      "support": "partial",
+      "note": "fulltext index; parser and stopword semantics are engine-specific"
+    }
+  ]
 }
 ;
 // PostgreSQL policy and deterministic DDL implementation. Inputs contain only
@@ -612,6 +713,322 @@ function assignmentCast(from, to) {
     (from === 'json' && to === 'jsonb') || (from === 'jsonb' && to === 'json');
 }
 
+const quoteAs = (value, detail) => `"${name(value, detail)}"`;
+function nonEmptyStorageType(value) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 512 || /[;\n\r\0]/.test(value)) refuse('storage-type');
+  return value;
+}
+function checkSessionVariable(value) {
+  if (typeof value !== 'string' || value.length < 3 || value.length > 63 || !/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/.test(value)) {
+    refuse('rls-session-variable');
+  }
+  return value;
+}
+function backfillZeroLiteral(storageType) {
+  switch (storageType) {
+    case 'boolean': return 'FALSE';
+    case 'bigint':
+    case 'smallint':
+    case 'integer':
+    case 'real':
+    case 'numeric':
+    case 'double precision': return '0';
+    case 'text':
+    case 'varchar':
+    case 'json':
+    case 'jsonb': return "''";
+    default: return refuse('backfill-literal', 'render');
+  }
+}
+function reqString(item, key) {
+  const value = item[key];
+  if (typeof value !== 'string') refuse('input-invalid');
+  return value;
+}
+function optString(item, key) {
+  const value = item[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string') refuse('input-invalid');
+  return value;
+}
+function reqBool(item, key) {
+  const value = item[key];
+  if (typeof value !== 'boolean') refuse('input-invalid');
+  return value;
+}
+function reqStringSlice(item, key, emptyDetail = 'input-invalid') {
+  const value = item[key];
+  if (!Array.isArray(value) || value.length === 0 || value.some(v => typeof v !== 'string')) refuse(emptyDetail);
+  return value;
+}
+function optObject(item, key) {
+  const value = item[key];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) refuse('input-invalid');
+  return value;
+}
+function checkPredicates(rows) {
+  if (!Array.isArray(rows) || rows.length === 0 || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    refuse('predicate');
+  }
+  return predicates(rows);
+}
+
+function renderStatement(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.op !== 'string') refuse('input-invalid');
+  switch (item.op) {
+    case 'create-extension': {
+      const ext = quoteAs(reqString(item, 'name'), 'extension-name');
+      return {forward: `CREATE EXTENSION IF NOT EXISTS ${ext};`, inverse: null};
+    }
+    case 'create-sequence': {
+      const seq = quoteAs(reqString(item, 'name'), 'sequence-name');
+      return {forward: `CREATE SEQUENCE ${seq};`, inverse: null};
+    }
+    case 'drop-sequence': {
+      const seq = quoteAs(reqString(item, 'name'), 'sequence-name');
+      return {forward: `DROP SEQUENCE ${seq};`, inverse: null};
+    }
+    case 'sequence-owner': {
+      const seq = quoteAs(reqString(item, 'name'), 'sequence-name');
+      const table = quote(reqString(item, 'table'));
+      const column = quote(reqString(item, 'column'));
+      return {
+        forward: `ALTER SEQUENCE ${seq} OWNED BY ${table}.${column};`,
+        inverse: `ALTER SEQUENCE ${seq} OWNED BY NONE;`,
+      };
+    }
+    case 'drop-table': {
+      const table = quote(reqString(item, 'table'));
+      return {forward: `DROP TABLE ${table};`, inverse: null};
+    }
+    case 'rename-relation': {
+      const family = reqString(item, 'family');
+      if (!['TABLE', 'INDEX', 'SEQUENCE'].includes(family)) refuse('rename-family');
+      const from = quote(reqString(item, 'from'));
+      const to = quote(reqString(item, 'to'));
+      return {
+        forward: `ALTER ${family} ${from} RENAME TO ${to};`,
+        inverse: `ALTER ${family} ${to} RENAME TO ${from};`,
+      };
+    }
+    case 'rename-member': {
+      const table = quote(reqString(item, 'table'));
+      const family = reqString(item, 'family');
+      if (!['COLUMN', 'CONSTRAINT'].includes(family)) refuse('rename-family');
+      const from = quote(reqString(item, 'from'));
+      const to = quote(reqString(item, 'to'));
+      return {
+        forward: `ALTER TABLE ${table} RENAME ${family} ${from} TO ${to};`,
+        inverse: `ALTER TABLE ${table} RENAME ${family} ${to} TO ${from};`,
+      };
+    }
+    case 'drop-index': {
+      const idx = quoteAs(reqString(item, 'name'), 'index-name');
+      return {forward: `DROP INDEX ${idx};`, inverse: null};
+    }
+    case 'create-index': {
+      const tableName = name(reqString(item, 'table'));
+      const explicitName = optString(item, 'name');
+      const unique = reqBool(item, 'unique');
+      const columns = reqStringSlice(item, 'columns', 'input-invalid');
+      const quotedCols = columns.map(c => quote(c)).join(', ');
+      const idxName = explicitName !== null
+        ? name(explicitName, 'index-name')
+        : indexName(tableName, {columns, unique});
+      let whereClause = '';
+      if (item.where !== undefined && item.where !== null) {
+        whereClause = ` WHERE ${checkPredicates(item.where)}`;
+      }
+      const quotedIdx = `"${idxName}"`;
+      return {
+        forward: `CREATE ${unique ? 'UNIQUE ' : ''}INDEX ${quotedIdx} ON "${tableName}" (${quotedCols})${whereClause};`,
+        inverse: `DROP INDEX ${quotedIdx};`,
+      };
+    }
+    case 'drop-constraint': {
+      const table = quote(reqString(item, 'table'));
+      const constraint = quote(reqString(item, 'name'));
+      return {forward: `ALTER TABLE ${table} DROP CONSTRAINT ${constraint};`, inverse: null};
+    }
+    case 'add-foreign-key': {
+      const tableName = name(reqString(item, 'table'));
+      const explicitName = optString(item, 'name');
+      const columnName = name(reqString(item, 'column'));
+      const targetTable = quote(reqString(item, 'targetTable'));
+      const targetColumnRaw = reqString(item, 'targetColumn');
+      if (!targetColumnRaw) refuse('referenced-key-absent');
+      const targetColumn = quote(targetColumnRaw);
+      const onDelete = reqString(item, 'onDelete');
+      if (!['CASCADE', 'RESTRICT', 'SET NULL', 'NO ACTION', 'SET DEFAULT'].includes(onDelete)) refuse('delete-action');
+      const fkName = explicitName !== null
+        ? name(explicitName, 'foreign-key-name')
+        : name(`fk_${tableName}_${columnName}`, 'foreign-key-name');
+      const quotedTable = `"${tableName}"`;
+      const quotedFk = `"${fkName}"`;
+      return {
+        forward: `ALTER TABLE ${quotedTable} ADD CONSTRAINT ${quotedFk} FOREIGN KEY ("${columnName}") REFERENCES ${targetTable}(${targetColumn}) ON DELETE ${onDelete};`,
+        inverse: `ALTER TABLE ${quotedTable} DROP CONSTRAINT ${quotedFk};`,
+      };
+    }
+    case 'add-primary-key': {
+      const table = quote(reqString(item, 'table'));
+      const pk = quoteAs(reqString(item, 'name'), 'primary-key-name');
+      const columns = reqStringSlice(item, 'columns', 'input-invalid').map(c => quote(c)).join(', ');
+      return {
+        forward: `ALTER TABLE ${table} ADD CONSTRAINT ${pk} PRIMARY KEY (${columns});`,
+        inverse: `ALTER TABLE ${table} DROP CONSTRAINT ${pk};`,
+      };
+    }
+    case 'add-check': {
+      const table = quote(reqString(item, 'table'));
+      const checkName = quoteAs(reqString(item, 'name'), 'check-name');
+      const rendered = checkPredicates(item.predicates);
+      return {
+        forward: `ALTER TABLE ${table} ADD CONSTRAINT ${checkName} CHECK (${rendered});`,
+        inverse: `ALTER TABLE ${table} DROP CONSTRAINT ${checkName};`,
+      };
+    }
+    case 'add-enum-check': {
+      const tableName = name(reqString(item, 'table'));
+      const explicitName = optString(item, 'name');
+      const columnName = name(reqString(item, 'column'));
+      const members = reqStringSlice(item, 'members', 'enum-members');
+      const checkName = explicitName !== null
+        ? name(explicitName, 'check-name')
+        : name(`chk_${tableName}_${columnName}`, 'check-name');
+      const values = members.map(v => literal({kind: 'text', value: v})).join(', ');
+      const quotedTable = `"${tableName}"`;
+      const quotedCheck = `"${checkName}"`;
+      return {
+        forward: `ALTER TABLE ${quotedTable} ADD CONSTRAINT ${quotedCheck} CHECK ("${columnName}" IN (${values}));`,
+        inverse: `ALTER TABLE ${quotedTable} DROP CONSTRAINT ${quotedCheck};`,
+      };
+    }
+    case 'create-policy': {
+      const table = quote(reqString(item, 'table'));
+      const policy = quoteAs(reqString(item, 'name'), 'policy-name');
+      const column = quote(reqString(item, 'column'));
+      const sessionVar = checkSessionVariable(reqString(item, 'sessionVariable'));
+      const castType = nonEmptyStorageType(reqString(item, 'castType'));
+      return {
+        forward: `CREATE POLICY ${policy} ON ${table} USING (${column} = current_setting('${sessionVar}')::${castType});`,
+        inverse: `DROP POLICY ${policy} ON ${table};`,
+      };
+    }
+    case 'drop-policy': {
+      const table = quote(reqString(item, 'table'));
+      const policy = quoteAs(reqString(item, 'name'), 'policy-name');
+      return {forward: `DROP POLICY ${policy} ON ${table};`, inverse: null};
+    }
+    case 'row-security': {
+      const table = quote(reqString(item, 'table'));
+      const forwardAction = reqString(item, 'forward');
+      const reverseAction = reqString(item, 'reverse');
+      const actions = ['ENABLE', 'DISABLE', 'FORCE', 'NO FORCE'];
+      if (!actions.includes(forwardAction) || !actions.includes(reverseAction)) refuse('row-security-action');
+      return {
+        forward: `ALTER TABLE ${table} ${forwardAction} ROW LEVEL SECURITY;`,
+        inverse: `ALTER TABLE ${table} ${reverseAction} ROW LEVEL SECURITY;`,
+      };
+    }
+    case 'add-column': {
+      const tableName = name(reqString(item, 'table'));
+      const columnName = name(reqString(item, 'column'));
+      const storageType = nonEmptyStorageType(reqString(item, 'storageType'));
+      const generated = optString(item, 'generated');
+      const def = optObject(item, 'default');
+      const nullable = reqBool(item, 'nullable');
+      let sql = `ALTER TABLE "${tableName}" ADD COLUMN "${columnName}" ${storageType}`;
+      if (generated === 'identity') sql += ' GENERATED ALWAYS AS IDENTITY';
+      else if (generated === 'computed') refuse('computed-column', 'render');
+      else if (generated === 'sequence') sql += ` DEFAULT ${sequenceDefault(tableName, columnName)}`;
+      else if (generated !== null && generated !== '') refuse('generated-kind');
+      else if (def !== null) sql += ` DEFAULT ${renderDefault(def, tableName)}`;
+      if (!nullable) sql += ' NOT NULL';
+      return {forward: `${sql};`, inverse: null};
+    }
+    case 'drop-column': {
+      const table = quote(reqString(item, 'table'));
+      const column = quote(reqString(item, 'column'));
+      return {forward: `ALTER TABLE ${table} DROP COLUMN ${column};`, inverse: null};
+    }
+    case 'backfill-column': {
+      const tableName = name(reqString(item, 'table'));
+      const columnName = name(reqString(item, 'column'));
+      const def = optObject(item, 'default');
+      const lit = optObject(item, 'literal');
+      const storageType = optString(item, 'storageType');
+      if (def !== null && lit !== null) refuse('input-invalid');
+      let rendered;
+      if (def !== null) rendered = renderDefault(def, tableName);
+      else if (lit !== null) rendered = literal(lit);
+      else if (storageType !== null) rendered = backfillZeroLiteral(storageType);
+      else refuse('input-invalid');
+      return {
+        forward: `UPDATE "${tableName}" SET "${columnName}" = ${rendered} WHERE "${columnName}" IS NULL;`,
+        inverse: null,
+      };
+    }
+    case 'alter-column-type': {
+      const table = quote(reqString(item, 'table'));
+      const column = quote(reqString(item, 'column'));
+      const storageType = nonEmptyStorageType(reqString(item, 'storageType'));
+      return {forward: `ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${storageType};`, inverse: null};
+    }
+    case 'alter-column-default': {
+      const tableName = name(reqString(item, 'table'));
+      const column = quote(reqString(item, 'column'));
+      const def = optObject(item, 'default');
+      const action = def !== null ? `SET DEFAULT ${renderDefault(def, tableName)}` : 'DROP DEFAULT';
+      return {forward: `ALTER TABLE "${tableName}" ALTER COLUMN ${column} ${action};`, inverse: null};
+    }
+    case 'alter-column-nullable': {
+      const table = quote(reqString(item, 'table'));
+      const column = quote(reqString(item, 'column'));
+      const nullable = reqBool(item, 'nullable');
+      const prefix = `ALTER TABLE ${table} ALTER COLUMN ${column}`;
+      return {
+        forward: `${prefix} ${nullable ? 'DROP' : 'SET'} NOT NULL;`,
+        inverse: `${prefix} ${nullable ? 'SET' : 'DROP'} NOT NULL;`,
+      };
+    }
+    case 'create-table': {
+      const profile = optObject(item, 'profile');
+      const table = optObject(item, 'table');
+      if (profile === null || table === null) refuse('input-invalid');
+      return {forward: createTable(profile, table), inverse: null};
+    }
+    case 'create-join': {
+      const join = optObject(item, 'join');
+      if (join === null) refuse('input-invalid');
+      return {forward: createJoin(join), inverse: null};
+    }
+    default:
+      return refuse('statement-unsupported');
+  }
+}
+
+function renderStatements(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 1 ||
+      !Array.isArray(input.statements) || input.statements.length > 512 * 256) {
+    refuse('input-invalid');
+  }
+  return {statements: input.statements.map(renderStatement)};
+}
+
+function normalizeDefaults(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 1 ||
+      !Array.isArray(input.expressions) || input.expressions.length > 512 * 256) {
+    refuse('input-invalid');
+  }
+  const expressions = input.expressions.map(expr => {
+    if (typeof expr !== 'string') refuse('input-invalid');
+    return expr.trim().replaceAll('::regclass', '');
+  });
+  return {expressions};
+}
+
 function dispatch(operation, input) {
   switch (operation) {
     case 'storage.matrix': return matrix;
@@ -623,6 +1040,8 @@ function dispatch(operation, input) {
     case 'storage.default': return renderDefault(input.value,input.table);
     case 'storage.sequence': return sequenceDefault(input.table,input.column);
     case 'storage.index-name': return indexName(input.table,input.index);
+    case 'storage.render-statements': return renderStatements(input);
+    case 'storage.normalize-default': return normalizeDefaults(input);
     default: return refuse('operation-unsupported');
   }
 }
@@ -706,6 +1125,71 @@ function compareCatalog(dialect, types, legacy = false) {
   return {equal};
 }
 
+function parseUint32(part) {
+  if (typeof part !== 'string' || !/^[0-9]+$/.test(part)) return null;
+  const n = BigInt(part);
+  return n <= 0xffffffffn ? Number(n) : null;
+}
+
+function versionInLine(version, dialect) {
+  const parts = version.split('.');
+  if (parts.length < 2) return false;
+  const major = parseUint32(parts[0]);
+  const minor = parseUint32(parts[1]);
+  if (major === null || minor === null) return false;
+  if (dialect === 'mysql') return major === 8 && minor === 0;
+  if (dialect === 'mariadb') return (major === 10 && minor >= 3) || major === 11;
+  return false;
+}
+
+function introspectDialect(dialect, input, direct = false) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Refusal('input-invalid');
+  const expectedKeys = direct ? 5 : 4;
+  if (Object.keys(input).length !== expectedKeys) throw new Refusal('input-invalid');
+  if (direct) {
+    if (typeof input.dialect !== 'string') throw new Refusal('input-invalid');
+    dialect = input.dialect;
+  }
+  if (dialect !== 'mysql' && dialect !== 'mariadb') throw new Refusal('operation-unsupported');
+  const {engine, version, sqlMode, tableEngines} = input;
+  if (typeof engine !== 'string' || typeof version !== 'string' ||
+      !Array.isArray(sqlMode) || sqlMode.length > 256 || sqlMode.some(s => typeof s !== 'string') ||
+      !Array.isArray(tableEngines) || tableEngines.length > 512 * 256 || tableEngines.some(s => typeof s !== 'string')) {
+    throw new Refusal('input-invalid');
+  }
+  const {requiredSqlMode, requiredTableEngine} = dialects.mysqlIntrospection;
+  return {
+    engineMismatch: engine !== dialect,
+    sqlModeMismatch: requiredSqlMode.some(token => !sqlMode.includes(token)),
+    versionMismatch: !versionInLine(version, dialect),
+    tableEngineMismatches: tableEngines.map(e => e !== requiredTableEngine),
+  };
+}
+
+function postgresDivergences(input) {
+  if (input === undefined || input === null) return {divergences: dialects.postgresDivergences};
+  if (typeof input !== 'object' || Array.isArray(input)) throw new Refusal('input-invalid');
+  const keys = Object.keys(input);
+  if (keys.length === 0) return {divergences: dialects.postgresDivergences};
+  if (keys.length !== 2 || typeof input.source !== 'string' || typeof input.target !== 'string') {
+    throw new Refusal('input-invalid');
+  }
+  if (input.source !== 'postgres' || (input.target !== 'mysql' && input.target !== 'mariadb')) {
+    throw new Refusal('divergence-pair-unsupported');
+  }
+  return {divergences: dialects.postgresDivergences};
+}
+
+
+function allOperations() {
+  const ops = [];
+  for (const dialect of ['postgres', 'mysql', 'mariadb', 'sqlite']) {
+    for (const op of dialects.operations[dialect] ?? []) {
+      if (!ops.includes(op)) ops.push(op);
+    }
+  }
+  return ops;
+}
 
 function describe(id) {
   const capabilities = ['storage.postgres','storage.mysql','storage.mariadb','storage.sqlite'];
@@ -713,7 +1197,7 @@ function describe(id) {
     for (const op of operations) capabilities.push('sql/v1/' + dialect + '/' + op);
   }
   return {id, version:'0.2.0', rules_api:['lekalo/contract-rules/v1'],
-    capabilities:capabilities.sort(), operations:['check','describe','sql.dispatch', ...dialects.operations.postgres]};
+    capabilities:capabilities.sort(), operations:['check','describe','sql.dispatch', ...allOperations()]};
 }
 
 function sqlDispatch(request) {
@@ -726,6 +1210,12 @@ function sqlDispatch(request) {
   if (operation === 'storage.compare-types') {
     if (Object.keys(input).length !== 1) throw new Refusal('input-invalid');
     return compareCatalog(dialect,input.types);
+  }
+  if (operation === 'storage.introspect-dialect') {
+    return introspectDialect(dialect, input, false);
+  }
+  if (operation === 'storage.divergences') {
+    return postgresDivergences(input);
   }
   try {
     return dispatch(operation,input);
@@ -745,11 +1235,14 @@ function handle(id, operation, input) {
     if (!['mysql','mariadb'].includes(input?.engine)) throw Error('input-invalid');
     return compareCatalog(input.engine, input.types, true);
   }
-  if (id === 'lekalo-mysql' && operation !== 'sql.dispatch' && !dialects.operations.postgres.includes(operation)) {
+  if (id === 'lekalo-mysql' && operation !== 'sql.dispatch' && !allOperations().includes(operation)) {
     throw Error('operation-unsupported');
   }
   try {
-    return {value:operation === 'sql.dispatch' ? sqlDispatch(input) : dispatch(operation,input)};
+    if (operation === 'sql.dispatch') return {value:sqlDispatch(input)};
+    if (operation === 'storage.introspect-dialect') return {value:introspectDialect('', input, true)};
+    if (operation === 'storage.divergences') return {value:postgresDivergences(input)};
+    return {value:dispatch(operation,input)};
   } catch (error) {
     if (!(error instanceof Refusal)) throw error;
     return {error:{kind:error.kind, detail:error.message}};
