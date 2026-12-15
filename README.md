@@ -53,7 +53,7 @@ The echoed envelope has `result: {"value":{"equal":[true,false]}}`. Unsupported 
 
 | Dialect | Operations |
 | --- | --- |
-| `postgres` | `storage.compare-types`, `storage.matrix`, `storage.type`, `storage.assignment-cast`, `storage.ddl`, `storage.table`, `storage.join`, `storage.default`, `storage.sequence`, `storage.index-name`, `storage.render-statements`, `storage.normalize-default`, `storage.divergences` |
+| `postgres` | `storage.compare-types`, `storage.matrix`, `storage.type`, `storage.assignment-cast`, `storage.ddl`, `storage.table`, `storage.join`, `storage.default`, `storage.sequence`, `storage.index-name`, `storage.render-statements`, `storage.normalize-default`, `storage.batch`, `storage.divergences` |
 | `mysql`, `mariadb` | `storage.compare-types`, `storage.introspect-dialect`, `storage.divergences` |
 | `sqlite` | `storage.compare-types` |
 
