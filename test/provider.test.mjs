@@ -287,3 +287,33 @@ test('assignment casts preserve the closed migration rewrite policy', () => {
   }
   assert.throws(() => dispatch('storage.assignment-cast', {from:'text'}), /input-invalid/);
 });
+
+test('storage.batch executes sub-requests in order and preserves per-item refusals', () => {
+  const policies = {json:'jsonb', enum:'check', array:'unsupported'};
+  const result = dispatch('storage.batch', {
+    requests: [
+      {operation: 'storage.type', input: {type: {name: 'integer'}, policies}},
+      {operation: 'storage.type', input: {type: {name: 'array', element: {name: 'text'}}, policies}},
+      {operation: 'storage.sequence', input: {table: 'task', column: 'id'}},
+      {operation: 'storage.default', input: {table: 'task', value: {kind: 'literal', value: {kind: 'boolean', value: true}}}},
+      {operation: 'storage.index-name', input: {table: 'task', index: {name: null, columns: ['tenant_id', 'slug'], unique: true, where: []}}},
+      {operation: 'storage.assignment-cast', input: {from: 'integer', to: 'bigint'}},
+      {operation: 'storage.unknown', input: {}},
+    ],
+  });
+  assert.deepEqual(result, {
+    results: [
+      {value: 'bigint'},
+      {error: {kind: 'render', detail: 'array-unsupported'}},
+      {value: "nextval('seq_task_id')"},
+      {value: 'TRUE'},
+      {value: 'idx_task_tenant_id_slug_uq'},
+      {value: true},
+      {error: {kind: 'mapping', detail: 'operation-unsupported'}},
+    ],
+  });
+  assert.deepEqual(dispatch('storage.batch', {requests: []}), {results: []});
+  assert.throws(() => dispatch('storage.batch', {requests: [{operation: 'storage.batch', input: {requests: []}}]}), /input-invalid/);
+  assert.throws(() => dispatch('storage.batch', {requests: [{operation: 'storage.type', input: null}]}), /input-invalid/);
+  assert.throws(() => dispatch('storage.batch', {requests: [], extra: 1}), /input-invalid/);
+});

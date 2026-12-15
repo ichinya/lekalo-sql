@@ -13,6 +13,7 @@
       "storage.compare-types",
       "storage.render-statements",
       "storage.normalize-default",
+      "storage.batch",
       "storage.divergences"
     ],
     "mysql": [

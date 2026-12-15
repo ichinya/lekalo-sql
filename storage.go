@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
 )
@@ -214,8 +215,56 @@ func dispatch(operation string, data json.RawMessage) (any, *refusal) {
 		result = r.renderStatements(data)
 	case "storage.normalize-default":
 		result = r.normalizeDefaults(data)
+	case "storage.batch":
+		result = r.runBatch(data)
 	default:
 		r.refuse("mapping", "operation-unsupported")
 	}
 	return result, r.err
+}
+
+func (r *renderer) runBatch(data json.RawMessage) any {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields == nil || len(fields) != 1 {
+		r.refuse("mapping", "input-invalid")
+		return nil
+	}
+	rawRequests, ok := fields["requests"]
+	if !ok {
+		r.refuse("mapping", "input-invalid")
+		return nil
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(rawRequests, &items) != nil || items == nil || len(items) > 512*256 {
+		r.refuse("mapping", "input-invalid")
+		return nil
+	}
+	results := make([]map[string]any, 0, len(items))
+	for _, rawItem := range items {
+		var entryFields map[string]json.RawMessage
+		if json.Unmarshal(rawItem, &entryFields) != nil || entryFields == nil || len(entryFields) != 2 {
+			r.refuse("mapping", "input-invalid")
+			return nil
+		}
+		rawOp, okOp := entryFields["operation"]
+		rawIn, okIn := entryFields["input"]
+		if !okOp || !okIn {
+			r.refuse("mapping", "input-invalid")
+			return nil
+		}
+		var op *string
+		trimmedIn := bytes.TrimSpace(rawIn)
+		if json.Unmarshal(rawOp, &op) != nil || op == nil || *op == "" || *op == "storage.batch" ||
+			len(trimmedIn) == 0 || trimmedIn[0] != '{' {
+			r.refuse("mapping", "input-invalid")
+			return nil
+		}
+		value, refusal := dispatch(*op, trimmedIn)
+		if refusal != nil {
+			results = append(results, map[string]any{"error": refusal})
+		} else {
+			results = append(results, map[string]any{"value": value})
+		}
+	}
+	return map[string]any{"results": results}
 }

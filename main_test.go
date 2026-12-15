@@ -181,3 +181,31 @@ func TestIntrospectDialectAndDivergences(t *testing.T) {
 		t.Fatalf("describe must have strictly 5 keys, got %d", len(desc))
 	}
 }
+
+func TestStorageBatch(t *testing.T) {
+	req := json.RawMessage(`{"requests":[
+		{"operation":"storage.type","input":{"type":{"name":"integer"},"policies":{"json":"jsonb","enum":"check","array":"unsupported"}}},
+		{"operation":"storage.type","input":{"type":{"name":"array","element":{"name":"text"}},"policies":{"json":"jsonb","enum":"check","array":"unsupported"}}},
+		{"operation":"storage.sequence","input":{"table":"task","column":"id"}},
+		{"operation":"storage.assignment-cast","input":{"from":"integer","to":"bigint"}},
+		{"operation":"storage.unknown","input":{}}
+	]}`)
+	val, failure := dispatch("storage.batch", req)
+	if failure != nil {
+		t.Fatalf("unexpected batch failure: %+v", failure)
+	}
+	encoded, err := json.Marshal(val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"results":[{"value":"bigint"},{"error":{"kind":"render","detail":"array-unsupported"}},{"value":"nextval('seq_task_id')"},{"value":true},{"error":{"kind":"mapping","detail":"operation-unsupported"}}]}`
+	if string(encoded) != want {
+		t.Fatalf("batch mismatch:\ngot:  %s\nwant: %s", encoded, want)
+	}
+	if _, nestedErr := dispatch("storage.batch", json.RawMessage(`{"requests":[{"operation":"storage.batch","input":{"requests":[]}}]}`)); nestedErr == nil || nestedErr.Detail != "input-invalid" {
+		t.Fatalf("expected nested storage.batch refusal, got %+v", nestedErr)
+	}
+	if _, badIn := dispatch("storage.batch", json.RawMessage(`{"requests":[{"operation":"storage.type","input":null}]}`)); badIn == nil || badIn.Detail != "input-invalid" {
+		t.Fatalf("expected null input refusal, got %+v", badIn)
+	}
+}

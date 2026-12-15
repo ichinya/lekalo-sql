@@ -486,6 +486,33 @@ export function normalizeDefaults(input) {
   return {expressions};
 }
 
+export function runBatch(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 1 ||
+      !Array.isArray(input.requests) || input.requests.length > 512 * 256) {
+    refuse('input-invalid');
+  }
+  const results = [];
+  for (const entry of input.requests) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).length !== 2 ||
+        typeof entry.operation !== 'string' || !entry.operation || entry.operation === 'storage.batch' ||
+        !entry.input || typeof entry.input !== 'object' || Array.isArray(entry.input)) {
+      refuse('input-invalid');
+    }
+    try {
+      results.push({value: dispatch(entry.operation, entry.input)});
+    } catch (error) {
+      if (error instanceof Refusal) {
+        results.push({error: {kind: error.kind, detail: error.message}});
+      } else if (error instanceof TypeError) {
+        results.push({error: {kind: 'mapping', detail: 'input-invalid'}});
+      } else {
+        throw error;
+      }
+    }
+  }
+  return {results};
+}
+
 export function dispatch(operation, input) {
   switch (operation) {
     case 'storage.matrix': return matrix;
@@ -499,6 +526,7 @@ export function dispatch(operation, input) {
     case 'storage.index-name': return indexName(input.table,input.index);
     case 'storage.render-statements': return renderStatements(input);
     case 'storage.normalize-default': return normalizeDefaults(input);
+    case 'storage.batch': return runBatch(input);
     default: return refuse('operation-unsupported');
   }
 }

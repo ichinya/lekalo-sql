@@ -17,7 +17,7 @@ const divergences = 'storage.divergences';
 const postgresOnly = [
   'storage.matrix','storage.type','storage.assignment-cast','storage.ddl','storage.table',
   'storage.join','storage.default','storage.sequence','storage.index-name',
-  'storage.render-statements','storage.normalize-default',
+  'storage.render-statements','storage.normalize-default','storage.batch',
 ];
 const requiredSqlMode = [
   'ERROR_FOR_DIVISION_BY_ZERO',
@@ -71,6 +71,7 @@ for (const [label, command] of [['git package',[process.execPath,packageEntry]],
     assert.ok(description.operations.includes(compare));
     assert.ok(description.operations.includes('storage.render-statements'));
     assert.ok(description.operations.includes('storage.normalize-default'));
+    assert.ok(description.operations.includes('storage.batch'));
     assert.ok(description.operations.includes(introspect));
     assert.ok(description.operations.includes(divergences));
     const pairs = [];
@@ -160,6 +161,24 @@ for (const [label, command] of [['git package',[process.execPath,packageEntry]],
     assert.deepEqual(
       call('postgres', divergences, {source:'mysql', target:'postgres'}),
       error('divergence-pair-unsupported'),
+    );
+    assert.deepEqual(
+      call('postgres', 'storage.batch', {
+        requests: [
+          {operation:'storage.type', input:{type:{name:'integer'}, policies:{json:'jsonb', enum:'check', array:'native'}}},
+          {operation:'storage.sequence', input:{table:'task', column:'id'}},
+          {operation:'storage.type', input:{type:{name:'array', element:{name:'text'}}, policies:{json:'jsonb', enum:'check', array:'unsupported'}}},
+        ],
+      }),
+      {value:{results:[
+        {value:'bigint'},
+        {value:"nextval('seq_task_id')"},
+        {error:{kind:'render', detail:'array-unsupported'}},
+      ]}},
+    );
+    assert.deepEqual(
+      call('postgres', 'storage.batch', {requests:[{operation:'storage.batch', input:{requests:[]}}]}),
+      error('input-invalid'),
     );
 
     const pair = t => ({types:[{declared:t,observed:t}]});
