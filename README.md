@@ -80,3 +80,10 @@ The echoed envelope has `result: {"value":{"equal":[true,false]}}`. Unsupported 
 A previously locked `lekalo-postgres` Git package keeps its original source commit and descriptor. To migrate the lock, select the new package source and run `lekalo runtime lock`. An installed executable may also be copied or linked under the old `lekalo-postgres` or `lekalo-mysql` name. The package keeps the standalone script paths `bin/lekalo-postgres.mjs` and `bin/lekalo-mysql.cjs`. Set `LEKALO_STORAGE_PROVIDER='{"command":["/absolute/path/to/lekalo-sql"]}'` for older PostgreSQL hosts.
 
 Direct PostgreSQL operations retain their existing `{value:...}` or `{error:{kind,detail}}` envelopes. The legacy MySQL/MariaDB `storage.compare-types` operation takes `{engine,types}`, returns `{equal:[...]}`, and retains its 64-byte type limit. `check` accepts an empty rule set.
+
+## Planner PostgreSQL fixtures
+
+The [schema and seed](examples/planner-shared) are shared by the standalone
+Node and Laravel planner examples. The Lekalo exporter reads both files from
+the pinned SQL package commit and verifies their digests before writing either
+project. Apply the schema before the seed to an empty example database.
