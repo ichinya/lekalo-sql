@@ -4,10 +4,9 @@
   "version": "0.2.0",
   "kind": "runtime",
   "command": [
-    "node",
-    "bin/lekalo-sql.mjs"
+    "lekalo-sql"
   ],
   "files": [
-    "bin/lekalo-sql.mjs"
+    "go.mod"
   ]
 }

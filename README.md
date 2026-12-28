@@ -42,18 +42,18 @@ components:
 Run `lekalo runtime lock --project .` to pin the executable and its
 description. Components can share the service and select different dialects.
 
-### Git package compatibility
+### Git packages and upgrades
 
-The service source `sql/main: gh/ichinya/lekalo-sql` runs the checked-in
-JavaScript entry with Node.js 22 or newer. You can pin the package with
-`gh/ichinya/lekalo-sql#<full-commit-SHA>` or select a checkout with
-`path:/absolute/path/to/lekalo-sql`. To compare both implementations
-after building the Go executable, run the compatibility suite.
+`sql/main: gh/ichinya/lekalo-sql` and `path:/absolute/path/to/lekalo-sql`
+both use the installed `lekalo-sql` on PATH. Install the executable before
+locking the service. An existing lock keeps the original package revision
+and executable digest until the lock is updated.
 
-```sh
-node scripts/build.mjs --check
-LEKALO_SQL_GO_BIN="$PWD/lekalo-sql" node --test test/*.test.mjs
-```
+Run `go test ./...` to replay the protocol fixtures for PostgreSQL, MySQL,
+MariaDB and SQLite, including the legacy command names. The vectors in
+`test/protocol.json` capture the previous package's results at commit
+`02254c91`. The TypeScript descriptor lives with its adapter test in
+`lekalo-typescript`.
 
 ## Runtime protocol
 
@@ -79,4 +79,4 @@ The echoed envelope has `result: {"value":{"equal":[true,false]}}`. Unsupported 
 
 A previously locked `lekalo-postgres` Git package keeps its original source commit and descriptor. To migrate the lock, select the new package source and run `lekalo runtime lock`. An installed executable may also be copied or linked under the old `lekalo-postgres` or `lekalo-mysql` name. The package keeps the standalone script paths `bin/lekalo-postgres.mjs` and `bin/lekalo-mysql.cjs`. Set `LEKALO_STORAGE_PROVIDER='{"command":["/absolute/path/to/lekalo-sql"]}'` for older PostgreSQL hosts.
 
-Direct PostgreSQL operations retain their existing `{value:...}` or `{error:{kind,detail}}` envelopes. The legacy MySQL/MariaDB `storage.compare-types` operation takes `{engine,types}`, returns `{equal:[...]}`, and retains its 64-byte type limit. `check` accepts an empty rule set. To regenerate the checked-in standalone entries, run `node scripts/build.mjs`.
+Direct PostgreSQL operations retain their existing `{value:...}` or `{error:{kind,detail}}` envelopes. The legacy MySQL/MariaDB `storage.compare-types` operation takes `{engine,types}`, returns `{equal:[...]}`, and retains its 64-byte type limit. `check` accepts an empty rule set.

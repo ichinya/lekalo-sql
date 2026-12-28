@@ -34,10 +34,6 @@ jobs:
       BINARY: lekalo-sql-${{ matrix.platform }}-${{ github.run_attempt }}${{ matrix.suffix }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24.x
-          package-manager-cache: false
       - uses: actions/setup-go@v6
         with:
           go-version: '1.24.x'
@@ -47,8 +43,8 @@ jobs:
         run: |
           test "$(go env GOOS)-$(go env GOARCH)" = '${{ matrix.platform }}'
           go build -trimpath -ldflags="-s -w" -o "$BINARY" .
-      - run: node scripts/build.mjs --check
-      - run: node --test test/*.test.mjs
+      - name: Replay protocol fixtures through the packaged executable
+        run: go test -count=1 -run '^TestProtocolBinary$' ./...
         env:
           LEKALO_SQL_GO_BIN: ${{ github.workspace }}/${{ env.BINARY }}
       - uses: actions/upload-artifact@v7
