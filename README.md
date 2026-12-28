@@ -4,39 +4,53 @@ Offline SQL runtime for Lekalo. The host supplies declared and observed types or
 
 ## Use the runtime
 
-Declare the SQL service and bind a component to its dialect in `lekalo.yaml`. For an existing TypeScript application in `app/`, for example:
+Install the standalone Go executable as `lekalo-sql` on your PATH
+(`lekalo-sql.exe` on Windows). Build and test from this checkout using Go
+1.24 or newer. The runtime uses the Go standard library.
+
+```sh
+go test ./...
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ./lekalo-sql .
+```
+
+[Package CI](https://github.com/ichinya/lekalo-sql/actions/workflows/ci.yml)
+also provides tested executables for Linux x64, Windows x64 and macOS ARM64.
+Download the matching file under **Artifacts** within seven days of the run.
+On Unix, use `chmod +x` before installation.
+
+Declare the SQL service and bind each component to its dialect in
+`lekalo.yaml`. This example uses a Go application in `app/` with
+[`lekalo-go-check`](https://github.com/ichinya/lekalo-go) installed.
 
 ```yaml
 schema: lekalo/runtime-config/v1
 services:
-  sql/main: gh/ichinya/lekalo-sql
+  sql/main:
+    command:
+      - lekalo-sql
 components:
   app:
     path: app
-    runtime: gh/ichinya/lekalo-typescript
+    runtime:
+      command:
+        - lekalo-go-check
     sql:
       service: sql/main
       dialect: sqlite
 ```
 
-Run `lekalo runtime lock --project .` to resolve the packages. You can pin the SQL package with `gh/ichinya/lekalo-sql#<full-commit-SHA>` or select a checkout with `path:/absolute/path/to/lekalo-sql`. Each component can choose its own dialect while sharing the same service. The Git package starts its checked-in JavaScript entry with Node.js 22 or newer and requires no build.
+Run `lekalo runtime lock --project .` to pin the executable and its
+description. Components can share the service and select different dialects.
 
-To use the standalone Go binary, replace the service source in the example with:
+### Git package compatibility
 
-```yaml
-services:
-  sql/main:
-    command:
-      - /absolute/path/to/lekalo-sql
-```
-
-Download the tested executable from the **Artifacts** section of Package CI. The matrix builds Linux x64, Windows x64 and macOS ARM64. Artifacts expire after seven days. Install the file as `lekalo-sql` on your `PATH` (use `chmod +x` on Unix), or as `lekalo-sql.exe` on Windows. The executable uses the Go standard library. [Package CI](https://github.com/ichinya/lekalo-sql/actions/workflows/ci.yml)
-
-To build and test locally with Go 1.24 or newer:
+The service source `sql/main: gh/ichinya/lekalo-sql` runs the checked-in
+JavaScript entry with Node.js 22 or newer. You can pin the package with
+`gh/ichinya/lekalo-sql#<full-commit-SHA>` or select a checkout with
+`path:/absolute/path/to/lekalo-sql`. To compare both implementations
+after building the Go executable, run the compatibility suite.
 
 ```sh
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ./lekalo-sql .
-go test ./...
 node scripts/build.mjs --check
 LEKALO_SQL_GO_BIN="$PWD/lekalo-sql" node --test test/*.test.mjs
 ```
