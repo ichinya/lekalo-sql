@@ -209,3 +209,25 @@ func TestStorageBatch(t *testing.T) {
 		t.Fatalf("expected null input refusal, got %+v", badIn)
 	}
 }
+
+func TestNormalizeDefaultsPreservesRegclassInLiterals(t *testing.T) {
+	input := json.RawMessage(`{"expressions":[
+		"  'hello::regclass'  ",
+		"nextval('seq::regclass'::regclass)",
+		"nextval('a''b::regclass'::regclass)::regclass",
+		"nextval('seq'::regclass_other)",
+		"nextval('seq'::regclass) || '::regclass'"
+	]}`)
+	value, failure := dispatch("storage.normalize-default", input)
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	output, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"expressions":["'hello::regclass'","nextval('seq::regclass')","nextval('a''b::regclass')","nextval('seq'::regclass_other)","nextval('seq'::regclass) || '::regclass'"]}`
+	if string(output) != want {
+		t.Fatalf("unexpected normalized defaults: %s", output)
+	}
+}
