@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -631,6 +632,10 @@ func (r *renderer) renderStatements(data json.RawMessage) map[string]any {
 	return map[string]any{"statements": out}
 }
 
+// PostgreSQL annotates sequence defaults with regclass casts. Only strip
+// casts in the supported nextval form, preserving the quoted name verbatim.
+var sequenceDefaultPattern = regexp.MustCompile(`^nextval\(('(?:[^']|'')*')(?:::regclass)?\)(?:::regclass)?$`)
+
 func (r *renderer) normalizeDefaults(data json.RawMessage) map[string]any {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(data, &fields) != nil || len(fields) != 1 {
@@ -653,7 +658,7 @@ func (r *renderer) normalizeDefaults(data json.RawMessage) map[string]any {
 			r.refuse("mapping", "input-invalid")
 			return nil
 		}
-		expressions[i] = strings.ReplaceAll(strings.TrimSpace(*item), "::regclass", "")
+		expressions[i] = sequenceDefaultPattern.ReplaceAllString(strings.TrimSpace(*item), "nextval($1)")
 	}
 	return map[string]any{"expressions": expressions}
 }
